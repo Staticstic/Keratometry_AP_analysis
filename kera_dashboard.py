@@ -41,10 +41,10 @@ st.markdown("""
 #  상수
 # ══════════════════════════════════════════════════════════════
 DEV_T, DEV_P, DEV_P2 = "Test", "Predicate", "Predicate 2"
-MEASURES = ["K1", "K2", "CYL", "AXIS", "J0", "J45"]
-M_LABEL = {"K1": "K1", "K2": "K2", "CYL": "Cylinder", "AXIS": "Axis", "J0": "J0", "J45": "J45"}
-M_UNIT = {"K1": "D", "K2": "D", "CYL": "D", "AXIS": "°", "J0": "D", "J45": "D"}
-M_DEC = {"K1": 3, "K2": 3, "CYL": 3, "AXIS": 2, "J0": 3, "J45": 3}
+MEASURES = ["K1", "K2", "KM", "CYL", "AXIS", "J0", "J45"]
+M_LABEL = {"K1": "K1", "K2": "K2", "KM": "KM", "CYL": "Cylinder", "AXIS": "Axis", "J0": "J0", "J45": "J45"}
+M_UNIT = {"K1": "D", "K2": "D", "KM": "D", "CYL": "D", "AXIS": "°", "J0": "D", "J45": "D"}
+M_DEC = {"K1": 3, "K2": 3, "KM": 3, "CYL": 3, "AXIS": 2, "J0": 3, "J45": 3}
 CYL_CUTOFF = 0.75            # AXIS 분석 대상: |Predicate CYL| ≥ 0.75 D
 ALL_GROUP = "전체"
 ALL_EYES = "All eyes"         # Eye 컬럼이 없는 데이터
@@ -215,6 +215,8 @@ def load_device(raw, fname, normalize=True, axis_offset=False):
             df["AXIS"] = df["AXIS"] + 90
         df["AXIS"] = df["AXIS"] % 180
 
+    if "K1" in df.columns and "K2" in df.columns:
+        df["KM"] = (df["K1"] + df["K2"]) / 2     # Mean K = (K1 + K2) / 2 (파일에 KM 컬럼이 있어도 재계산)
     df = calc_jackson(df)
     keep = ["PID", "PID_KEY", "EYE", "SEQ"] + [m for m in MEASURES if m in df.columns]
     return df[keep].sort_values(["PID_KEY", "EYE", "SEQ"]).reset_index(drop=True)
@@ -336,7 +338,7 @@ def per_eye_value(df, method):
         out = df.loc[idx].copy()
         out["N_REP"] = 1
         return out.reset_index(drop=True)
-    lin = [m for m in ["K1", "K2", "CYL", "J0", "J45"] if m in df.columns]
+    lin = [m for m in ["K1", "K2", "KM", "CYL", "J0", "J45"] if m in df.columns]
     g = df.groupby(keys)
     out = g.agg(PID=("PID", "first"), N_REP=("SEQ", "count"), **{m: (m, "mean") for m in lin})
     if "AXIS" in df.columns:
