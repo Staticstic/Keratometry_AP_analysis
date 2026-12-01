@@ -400,6 +400,30 @@ def axis_gap_check(t_df, p_df):
 #  Agreement (Bland-Altman) 통계
 # ══════════════════════════════════════════════════════════════
 
+def icc_a1(x, y, alpha=0.05):
+    """두 기기 간 ICC(2,1) — two-way random effects, absolute agreement, single measurement
+    (Shrout & Fleiss ICC(2,1) = McGraw & Wong ICC(A,1)). 95% CI: McGraw & Wong (1996) F 분포 근사."""
+    Y = np.column_stack([x, y]).astype(float)
+    n, k = Y.shape
+    gm = Y.mean()
+    ssr = k * ((Y.mean(axis=1) - gm) ** 2).sum()      # 대상자(행)
+    ssc = n * ((Y.mean(axis=0) - gm) ** 2).sum()      # 기기(열)
+    sse = ((Y - gm) ** 2).sum() - ssr - ssc
+    msr, msc, mse = ssr / (n - 1), ssc / (k - 1), sse / ((n - 1) * (k - 1))
+    icc = (msr - mse) / (msr + (k - 1) * mse + k * (msc - mse) / n)
+    try:
+        a = k * icc / (n * (1 - icc))
+        b = 1 + k * icc * (n - 1) / (n * (1 - icc))
+        v = (a * msc + b * mse) ** 2 / ((a * msc) ** 2 / (k - 1) + (b * mse) ** 2 / ((n - 1) * (k - 1)))
+        fu = stats.f.ppf(1 - alpha / 2, n - 1, v)
+        fl = stats.f.ppf(1 - alpha / 2, v, n - 1)
+        lo = n * (msr - fu * mse) / (fu * (k * msc + (k * n - k - n) * mse) + n * msr)
+        hi = n * (fl * msr - mse) / (k * msc + (k * n - k - n) * mse + n * fl * msr)
+    except (ZeroDivisionError, FloatingPointError, ValueError):
+        lo, hi = np.nan, np.nan
+    return icc, lo, hi
+
+
 def ccc(x, y):
     mx, my = np.mean(x), np.mean(y)
     sx, sy = np.std(x, ddof=1), np.std(y, ddof=1)
@@ -437,6 +461,7 @@ def ba_stats(d, m):
     ci = stats.t.interval(0.95, df=n - 1, loc=md, scale=sd / np.sqrt(n))
     se_loa = stats.t.ppf(0.975, df=n - 1) * sd * np.sqrt(3 / n)
     r, p_r = stats.pearsonr(tv, pv)
+    icc_, icc_lo, icc_hi = icc_a1(tv, pv)
     r_lo, r_hi = pearson_ci(r, n)
     rd = lambda v: round(float(v), k)
     return {
@@ -453,6 +478,8 @@ def ba_stats(d, m):
         "Pearson r": round(float(r), 3), "Pearson CI Lo": round(float(r_lo), 3),
         "Pearson CI Hi": round(float(r_hi), 3), "Pearson p": float(p_r),
         "CCC": round(float(ccc(tv, pv)), 3),
+        "ICC(2,1)": round(float(icc_), 3),
+        "ICC CI Lo": round(float(icc_lo), 3), "ICC CI Hi": round(float(icc_hi), 3),
     }
 
 
@@ -538,6 +565,27 @@ def ba_multipanel(items, ncols, show_ci, eye_marker, suptitle=None):
 #  Precision (one-way random effect, statsmodels mixedlm)
 # ══════════════════════════════════════════════════════════════
 
+def icc_1_1(d, col, subj, alpha=0.05):
+    """반복도 ICC(1,1) — one-way random effects, single measurement (Shrout & Fleiss).
+    점추정·95% CI 모두 one-way ANOVA 평균제곱 기반 F 분포 방법. 눈별 측정 횟수가 다르면 k0 사용."""
+    g = d.groupby(subj)[col]
+    ni = g.size().values.astype(float)
+    n, N = len(ni), ni.sum()
+    gm = d[col].mean()
+    ssb = (ni * (g.mean().values - gm) ** 2).sum()
+    ssw = ((d[col] - g.transform("mean")) ** 2).sum()
+    df1, df2 = n - 1, N - n
+    msb, msw = ssb / df1, ssw / df2
+    k0 = (N - (ni ** 2).sum() / N) / (n - 1)          # 균형 자료면 k0 = 반복 측정 횟수
+    icc = (msb - msw) / (msb + (k0 - 1) * msw)
+    F = msb / msw
+    fl = F / stats.f.ppf(1 - alpha / 2, df1, df2)
+    fu = F * stats.f.ppf(1 - alpha / 2, df2, df1)
+    lo = (fl - 1) / (fl + k0 - 1)
+    hi = (fu - 1) / (fu + k0 - 1)
+    return icc, lo, hi
+
+
 def anova_rep(df, cols, subj="SUBJ"):
     rows = []
     for c in cols:
@@ -551,22 +599,19 @@ def anova_rep(df, cols, subj="SUBJ"):
                 warnings.simplefilter("ignore")
                 fit = mixedlm(f"{c} ~ 1", d, groups=d[subj]).fit(reml=True, method="lbfgs", disp=False)
             res_var = fit.scale
-            sub_var = float(fit.cov_re.iloc[0, 0])
             rep_sd = np.sqrt(res_var)
             mean_v = d[c].mean()
-            icc = sub_var / (sub_var + res_var)
             n = d[subj].nunique()
-            z = np.arctanh(np.clip(icc, -0.9999, 0.9999))
-            z_se = 1 / np.sqrt(n - 3) if n > 3 else 0
+            icc, icc_lo, icc_hi = icc_1_1(d, c, subj)
             rows.append({
                 "Measure": M_LABEL[c], "Code": c, "N (eyes)": n, "N (measurements)": len(d),
                 "Mean": round(mean_v, 3), "SD": round(d[c].std(ddof=1), 3),
                 "Repeatability_SD": round(rep_sd, 3),
                 "Repeatability_limit": round(rep_sd * 2.8, 3),
                 "Repeatability_CV": round(rep_sd / mean_v * 100, 3) if mean_v != 0 else np.nan,
-                "ICC": round(icc, 3),
-                "ICC_CI_lower": round(float(np.tanh(z - 1.96 * z_se)), 3),
-                "ICC_CI_upper": round(float(np.tanh(z + 1.96 * z_se)), 3),
+                "ICC(1,1)": round(float(icc), 3),
+                "ICC_CI_lower": round(float(icc_lo), 3),
+                "ICC_CI_upper": round(float(icc_hi), 3),
             })
         except Exception:
             continue
@@ -893,7 +938,7 @@ with tab_ba:
             res_all = pd.DataFrame(rows)
             st.caption(f"비교 기준: **{'첫 번째 측정값' if method == 'first' else '반복 측정 평균'}** · "
                        f"Axis는 |Predicate CYL| ≥ {CYL_CUTOFF} D인 눈만 분석 · J0/J45는 전체 대상 · "
-                       "PG 판정: LoA 95% CI가 PG 범위 이내")
+                       "PG 판정: LoA 95% CI가 PG 범위 이내 · ICC(2,1): two-way random, absolute agreement, single measurement")
             s1, s2, s3 = st.tabs(["📋 Subset별 결과", "📑 통합 결과 테이블", "📡 성능 비교 Chart"])
 
             # ── Subset별 결과 ───────────────────────────────
@@ -919,7 +964,7 @@ with tab_ba:
                               <div class="metric-label">{r['Measure']} [{r['Unit']}] · N={r['N']}</div>
                               <div class="metric-value">{r['Mean Diff']} <span style="font-size:0.9rem;color:#8b92b8;">± {r['SD Diff']}</span></div>
                               <div class="metric-sub">Mean Diff ± SD &nbsp;|&nbsp; LoA [{r['LoA Lower']}, {r['LoA Upper']}]</div>
-                              <div class="metric-sub">CCC {r['CCC']} &nbsp;|&nbsp; Pearson r {r['Pearson r']}</div>
+                              <div class="metric-sub">ICC(2,1) {r['ICC(2,1)']} [{r['ICC CI Lo']}, {r['ICC CI Hi']}] &nbsp;|&nbsp; CCC {r['CCC']}</div>
                               {pg_html}
                             </div>""", unsafe_allow_html=True)
 
@@ -950,14 +995,15 @@ with tab_ba:
 
                     st.divider()
                     st.markdown('<div class="section-title">Detailed Statistics Table</div>', unsafe_allow_html=True)
-                    t1, t2, t3 = st.tabs(["📊 Agreement", "📈 Correlation", "📋 Descriptive"])
+                    t1, t2, t3 = st.tabs(["📊 Agreement", "📈 ICC · Correlation", "📋 Descriptive"])
                     with t1:
                         st.dataframe(sub[["Measure", "Unit", "PG (±)", "Pass/Fail", "N", "Mean Diff", "SD Diff",
                                           "95% CI Lo", "95% CI Hi", "LoA Lower", "LoA Upper",
                                           "LoA Lower CI Lo", "LoA Lower CI Hi", "LoA Upper CI Lo", "LoA Upper CI Hi"]],
                                      use_container_width=True, hide_index=True)
                     with t2:
-                        st.dataframe(sub[["Measure", "N", "Pearson r", "Pearson CI Lo", "Pearson CI Hi", "Pearson p", "CCC"]],
+                        st.dataframe(sub[["Measure", "N", "ICC(2,1)", "ICC CI Lo", "ICC CI Hi", "CCC",
+                                          "Pearson r", "Pearson CI Lo", "Pearson CI Hi", "Pearson p"]],
                                      use_container_width=True, hide_index=True)
                     with t3:
                         st.dataframe(sub[["Measure", "Unit", "N", "Test Mean", "Test SD", "Test Min", "Test Max",
@@ -969,7 +1015,7 @@ with tab_ba:
                 st.markdown('<div class="section-title">All Subsets</div>', unsafe_allow_html=True)
                 show_cols = ["Eye", "Group", "Measure", "Unit", "N", "Mean Diff", "SD Diff", "95% CI Lo", "95% CI Hi",
                              "LoA Lower", "LoA Upper", "LoA Lower CI Lo", "LoA Upper CI Hi", "PG (±)", "Pass/Fail",
-                             "CCC", "Pearson r"]
+                             "ICC(2,1)", "ICC CI Lo", "ICC CI Hi", "CCC", "Pearson r"]
                 st.dataframe(res_all[show_cols], use_container_width=True, hide_index=True)
                 export = res_all.drop(columns=["Code"])
                 export.insert(0, "Comparison", "First measurement" if method == "first" else "Mean of repeats")
@@ -1067,7 +1113,8 @@ with tab_prec:
             else:
                 prec_all = pd.concat(all_rows, ignore_index=True)
                 st.caption(f"CYL은 절댓값으로 분석 · Axis는 |Predicate 첫 측정 CYL| ≥ {CYL_CUTOFF} D인 눈만, "
-                           "0/180° 경계는 눈별로 펼쳐서 계산 · PG 판정: Repeatability CV% ≤ PG")
+                           "0/180° 경계는 눈별로 펼쳐서 계산 · PG 판정: Repeatability CV% ≤ PG · "
+                           "ICC(1,1): one-way random, single measurement, 95% CI는 F 분포 방법")
                 q1, q2, q3 = st.tabs(["📋 Subset별 결과", "📑 통합 결과 테이블", "📡 성능 비교 Chart"])
 
                 with q1:
@@ -1094,7 +1141,7 @@ with tab_prec:
                                       <div class="metric-label">{r["Measure"]} · N={r["N (eyes)"]}</div>
                                       <div class="metric-value">{r["Repeatability_CV"]} <span style="font-size:0.8rem;color:#8b92b8;">CV%</span></div>
                                       <div class="metric-sub">Sw: {r["Repeatability_SD"]} &nbsp;|&nbsp; Limit: {r["Repeatability_limit"]}</div>
-                                      <div class="metric-sub">ICC: {r["ICC"]} ({r["ICC_CI_lower"]} – {r["ICC_CI_upper"]})</div>
+                                      <div class="metric-sub">ICC(1,1): {r["ICC(1,1)"]} ({r["ICC_CI_lower"]} – {r["ICC_CI_upper"]})</div>
                                       {pg_html}
                                     </div>''', unsafe_allow_html=True)
                             st.dataframe(gdf.drop(columns=["Eye", "Group", "Device", "Code"]),
