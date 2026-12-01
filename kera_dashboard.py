@@ -45,6 +45,8 @@ MEASURES = ["K1", "K2", "KM", "CYL", "AXIS", "J0", "J45"]
 M_LABEL = {"K1": "K1", "K2": "K2", "KM": "KM", "CYL": "Cylinder", "AXIS": "Axis", "J0": "J0", "J45": "J45"}
 M_UNIT = {"K1": "D", "K2": "D", "KM": "D", "CYL": "D", "AXIS": "°", "J0": "D", "J45": "D"}
 M_DEC = {"K1": 3, "K2": 3, "KM": 3, "CYL": 3, "AXIS": 2, "J0": 3, "J45": 3}
+# 분석 로직을 바꾸면 이 값을 올리세요 → 서버(Streamlit Cloud)에 남아 있는 이전 캐시 결과를 무효화
+CACHE_VER = "2026-12-01"
 CYL_CUTOFF = 0.75            # AXIS 분석 대상: |Predicate CYL| ≥ 0.75 D
 ALL_GROUP = "전체"
 ALL_EYES = "All eyes"         # Eye 컬럼이 없는 데이터
@@ -181,7 +183,7 @@ def calc_jackson(df):
 
 
 @st.cache_data(show_spinner=False)
-def load_device(raw, fname, normalize=True, axis_offset=False):
+def load_device(raw, fname, normalize=True, axis_offset=False, ver=CACHE_VER):
     df = _read_bytes(raw, fname)
     df.columns = [str(c).strip().upper() for c in df.columns]
     if "PID" not in df.columns:
@@ -223,7 +225,7 @@ def load_device(raw, fname, normalize=True, axis_offset=False):
 
 
 @st.cache_data(show_spinner=False)
-def load_group(raw, fname):
+def load_group(raw, fname, ver=CACHE_VER):
     g = _read_bytes(raw, fname)
     g.columns = [str(c).strip().upper() for c in g.columns]
     if "PID" not in g.columns:
@@ -245,7 +247,7 @@ def _study_col(cols):
 
 
 @st.cache_data(show_spinner=False)
-def load_study_eye(raw, fname):
+def load_study_eye(raw, fname, ver=CACHE_VER):
     """PID별 Study eye(OD/OS) → DataFrame[PID_KEY, STUDY_EYE]. 컬럼이 없으면 None"""
     s = _read_bytes(raw, fname)
     s.columns = [str(c).strip().upper() for c in s.columns]
@@ -619,7 +621,7 @@ def anova_rep(df, cols, subj="SUBJ"):
 
 
 @st.cache_data(show_spinner=False)
-def run_precision(t_df, p_df, cols):
+def run_precision(t_df, p_df, cols, ver=CACHE_VER):
     """{'Test': df, 'Predicate': df} 반환. AXIS는 |Predicate 첫 측정 CYL| ≥ 0.75 D 눈만 사용"""
     p_first = per_eye_value(p_df, "first")
     cyl_keys = set()
@@ -793,23 +795,23 @@ data_ready = bool(test_file and pred_file)
 group_df, study_df, subsets = None, None, []
 if data_ready:
     try:
-        test_df = load_device(test_file.getvalue(), test_file.name, normalize, off_t)
-        pred_df = load_device(pred_file.getvalue(), pred_file.name, normalize, off_p)
+        test_df = load_device(test_file.getvalue(), test_file.name, normalize, off_t, ver=CACHE_VER)
+        pred_df = load_device(pred_file.getvalue(), pred_file.name, normalize, off_p, ver=CACHE_VER)
     except Exception as e:
         st.error(f"데이터 로드 오류: {e}")
         data_ready = False
 
 if data_ready and group_file:
     try:
-        group_df = load_group(group_file.getvalue(), group_file.name)
-        study_df = load_study_eye(group_file.getvalue(), group_file.name)   # 그룹 파일의 STUDY_EYE 컬럼
+        group_df = load_group(group_file.getvalue(), group_file.name, ver=CACHE_VER)
+        study_df = load_study_eye(group_file.getvalue(), group_file.name, ver=CACHE_VER)   # 그룹 파일의 STUDY_EYE 컬럼
     except Exception as e:
         st.error(f"그룹 파일 오류: {e}")
         group_df = None
 
 if data_ready and study_file:
     try:
-        study_df = load_study_eye(study_file.getvalue(), study_file.name)  # 별도 파일이 우선
+        study_df = load_study_eye(study_file.getvalue(), study_file.name, ver=CACHE_VER)  # 별도 파일이 우선
         if study_df is None:
             st.error("Study eye 파일에 PID / STUDY_EYE 컬럼이 없습니다.")
     except Exception as e:
@@ -1096,7 +1098,7 @@ with tab_prec:
             prec_store, all_rows = {}, []
             with st.spinner("🔄 Precision 분석 실행 중..."):
                 for e, g in subsets:
-                    r = run_precision(subset_df(t_p, e, g), subset_df(p_p, e, g), tuple(prec_sel))
+                    r = run_precision(subset_df(t_p, e, g), subset_df(p_p, e, g), tuple(prec_sel), ver=CACHE_VER)
                     prec_store[(e, g)] = r
                     for dev, df in r.items():
                         if not df.empty:
@@ -1209,7 +1211,7 @@ with tab_sc:
         devices = {DEV_T: test_df, DEV_P: pred_df}
         if pred2_file:
             try:
-                p2 = load_device(pred2_file.getvalue(), pred2_file.name, normalize, off_p2)
+                p2 = load_device(pred2_file.getvalue(), pred2_file.name, normalize, off_p2, ver=CACHE_VER)
                 p2 = apply_exclusion(p2, DEV_P2, excl_df)
                 devices[DEV_P2] = attach_study(attach_group(p2, group_df), study_df)
             except Exception as e:
